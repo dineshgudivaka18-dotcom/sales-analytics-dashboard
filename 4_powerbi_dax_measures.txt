@@ -1,0 +1,227 @@
+/* ═══════════════════════════════════════════════════════════════════
+   STEP 4 — POWER BI SETUP GUIDE & DAX MEASURES
+   File: 4_powerbi_dax_measures.md / .txt
+   ═══════════════════════════════════════════════════════════════════ */
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ A. CONNECT POWER BI TO SQL DATABASE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+1. Open Power BI Desktop → Get Data → MySQL / PostgreSQL
+2. Server: localhost   |   Database: sales_analytics
+3. Import the "sales" table (or use DirectQuery for live data)
+4. In the Query Editor — verify data types:
+     order_date         → Date
+     revenue/profit     → Decimal Number
+     quantity           → Whole Number
+     discount_pct       → Decimal Number
+5. Click "Close & Apply"
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ B. DATE TABLE (create in Power BI)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+-- DAX: New Table
+DateTable =
+ADDCOLUMNS(
+    CALENDAR(DATE(2023,1,1), DATE(2024,12,31)),
+    "Year",        YEAR([Date]),
+    "Month",       MONTH([Date]),
+    "Month Name",  FORMAT([Date], "MMM"),
+    "Quarter",     "Q" & QUARTER([Date]),
+    "Week",        WEEKNUM([Date]),
+    "Day Name",    FORMAT([Date], "ddd"),
+    "YearMonth",   FORMAT([Date], "YYYY-MM")
+)
+
+-- In Model View: create relationship
+--   DateTable[Date]  →  sales[order_date]   (Many-to-One)
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ C. DAX MEASURES — paste into a "Measures" table
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+-- ── KPI 1: TOTAL REVENUE ──────────────────────────────
+
+Total Revenue =
+SUM(sales[revenue])
+
+Total Orders =
+DISTINCTCOUNT(sales[order_id])
+
+Avg Order Value =
+DIVIDE([Total Revenue], [Total Orders])
+
+Units Sold =
+SUM(sales[quantity])
+
+
+-- ── KPI 2: PROFIT MARGIN ─────────────────────────────
+
+Total Profit =
+SUM(sales[profit])
+
+Total COGS =
+SUM(sales[cogs])
+
+Profit Margin % =
+DIVIDE([Total Profit], [Total Revenue]) * 100
+
+Gross Margin % =
+DIVIDE([Total Revenue] - [Total COGS], [Total Revenue]) * 100
+
+
+-- ── KPI 3: MONTHLY GROWTH ────────────────────────────
+
+Revenue PM =
+CALCULATE(
+    [Total Revenue],
+    DATEADD(DateTable[Date], -1, MONTH)
+)
+
+MoM Growth % =
+VAR current  = [Total Revenue]
+VAR previous = [Revenue PM]
+RETURN
+IF(
+    ISBLANK(previous),
+    BLANK(),
+    DIVIDE(current - previous, previous) * 100
+)
+
+Revenue YTD =
+TOTALYTD([Total Revenue], DateTable[Date])
+
+Revenue PYTD =
+CALCULATE(
+    TOTALYTD([Total Revenue], DateTable[Date]),
+    SAMEPERIODLASTYEAR(DateTable[Date])
+)
+
+YoY Growth % =
+DIVIDE([Revenue YTD] - [Revenue PYTD], [Revenue PYTD]) * 100
+
+
+-- ── KPI 4: TOP PRODUCTS ──────────────────────────────
+
+-- Use these as values in a Table / Bar chart visual
+-- with product_name on rows — no extra DAX needed.
+
+-- Conditional coloring helper:
+Product Revenue Rank =
+RANKX(
+    ALL(sales[product_name]),
+    [Total Revenue],
+    ,
+    DESC,
+    DENSE
+)
+
+
+-- ── KPI 5: CUSTOMER SEGMENTATION ─────────────────────
+
+Unique Customers =
+DISTINCTCOUNT(sales[customer_id])
+
+Revenue per Customer =
+DIVIDE([Total Revenue], [Unique Customers])
+
+Orders per Customer =
+DIVIDE([Total Orders], [Unique Customers])
+
+-- RFM Labels (pre-calculated in SQL — reference directly)
+-- Use customer_segment column for segment slicing.
+
+
+-- ── DYNAMIC KPI CARD LABEL ───────────────────────────
+
+Selected KPI =
+SWITCH(
+    SELECTEDVALUE('KPI Selector'[KPI]),
+    "Revenue",         [Total Revenue],
+    "Profit",          [Total Profit],
+    "Margin",          [Profit Margin %],
+    "Orders",          [Total Orders],
+    [Total Revenue]
+)
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ D. DASHBOARD LAYOUT — PAGE STRUCTURE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+PAGE 1 — EXECUTIVE OVERVIEW
+┌──────────────────────────────────────────────┐
+│  [LOGO]  Sales Analytics Dashboard  [Date Slicer] [Region Slicer] [Segment Slicer]  │
+├───────┬───────┬───────┬───────┬──────────────┤
+│ Total │ Total │Margin │  Avg  │  YoY Growth  │
+│Revenue│Profit │  %    │ Order │      %       │  ← KPI Cards
+├───────┴───────┴───────┴───────┴──────────────┤
+│                                              │
+│     Monthly Revenue & Profit Line Chart      │  ← Line Chart (DateTable[Month])
+│                                              │
+├──────────────────┬───────────────────────────┤
+│  Revenue by      │   MoM Growth % Bar Chart  │
+│  Category (Donut)│                           │
+└──────────────────┴───────────────────────────┘
+
+PAGE 2 — PRODUCTS
+- Bar chart: Top 10 Products by Revenue
+- Scatter plot: Revenue vs Profit Margin % (by product)
+- Table: product_name | units | revenue | profit | margin%
+- Slicer: Category
+
+PAGE 3 — CUSTOMER SEGMENTATION
+- Donut: Revenue share by segment
+- Clustered bar: Orders + Revenue by segment side-by-side
+- Table: RFM labels from SQL (rfm_label, customers, revenue)
+- Map visual: Revenue by Region (if lat/lon available)
+- Slicer: customer_segment, channel
+
+PAGE 4 — REGIONAL PERFORMANCE
+- Map: Bubble map by region
+- Matrix: Region × Channel → Revenue
+- Line: Revenue trend per region (small multiples)
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ E. SLICERS & FILTERS TO ADD
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  • DateTable[Year]            → Dropdown slicer
+  • DateTable[Quarter]         → Tile slicer
+  • sales[region]              → Dropdown slicer
+  • sales[customer_segment]    → Checkbox list
+  • sales[category]            → Dropdown slicer
+  • sales[channel]             → Tile slicer
+
+All slicers should be synced across pages via
+  View → Sync Slicers
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ F. CONDITIONAL FORMATTING TIPS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+KPI Cards:
+  - Background color rule: MoM Growth % < 0 → Red, >= 0 → Green
+
+Tables:
+  - Format → Conditional formatting on Profit Margin %
+  - Color scale: Red (0%) → Yellow (20%) → Green (40%+)
+
+Bar Charts:
+  - Use data colors driven by [Product Revenue Rank]
+    rank 1–3 = Gold, 4–7 = Steel Blue, rest = Gray
+
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ G. PUBLISH & SHARE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+1. File → Publish → My Workspace (Power BI Service)
+2. In Service: set Scheduled Refresh (daily)
+3. Share via workspace link or embed in Teams/SharePoint
+4. Create a Dashboard from pinned visuals for mobile view
